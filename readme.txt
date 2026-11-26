@@ -1,8 +1,8 @@
-# PolyDis is a deterministic open-source code for atomic
+# PolyDisp is a deterministic open-source code for atomic
 # displacement calculations in arbitrary polyatomic materials
 # based on the Lindhard theoretical framework.
 #
-# PolyDis is writen in and runs with Python3
+# PolyDisp is writen in and runs with Python3
 #
 # Copyright (c) 2026 Shengli Chen
 # Sun Yat-sen University
@@ -11,7 +11,7 @@
 #
 # The calculations results are automatically stored in an ASCII
 # file named {material_name}_disp.dat, where {material_name} is
-# the first parameter in PolyDis.solve_polyatomic_displacement().
+# the first parameter in PolyDisp.solve_polyatomic_displacement().
 # {material_name} can be anything because it is used only for 
 # saving the computational results.
 #
