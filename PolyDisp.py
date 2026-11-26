@@ -1,7 +1,7 @@
-# PolyDis: A deterministic open-source code for atomic
+# PolyDisp: A deterministic open-source code for atomic
 # displacement calculations in arbitrary polyatomic materials
 #
-# PolyDis is writen in and runs with Python3
+# PolyDisp is writen in and runs with Python3
 #
 # MIT License
 # Copyright (c) 2026 Shengli Chen
@@ -26,7 +26,8 @@
 # SOFTWARE.
 #
 ###############################################################################
-
+import sys
+import os
 import numpy as np
 from scipy.interpolate import CubicHermiteSpline
 from scipy.integrate import quad
@@ -47,9 +48,19 @@ CONST_U = 2.646e-4
 # 1.1 Function for getting atomic data
 # =============================================
 
+def get_data_file_path(filename):
+    if getattr(sys, 'frozen', False):
+        base = sys._MEIPASS
+    else:
+        base = os.path.dirname(__file__)
+    return os.path.join(base, filename)
+
+
 _ATOMIC_DATA = {}
 try:
-    with open('list_elements.txt', 'r') as f:
+    file_path = get_data_file_path('list_elements.txt')
+    with open(file_path, 'r') as f:
+    # with open('list_elements.txt', 'r') as f:
         for line in f:
             parts = line.split()
             if len(parts) >= 4:
@@ -71,6 +82,9 @@ except FileNotFoundError:
         'U': (92, 238.029),
         'virtual': (26.222, 56.222)
     }
+
+
+_SYMBOL_MAP = {v: k for k, v in _ATOMIC_DATA.items()}
 
 def get_atomic_data(name):
     return _ATOMIC_DATA.get(name)
@@ -208,7 +222,7 @@ def integrand_kernel_for_quad(T, E_curr, nu_func_j, nu_func_i, nu_i_E_curr, U_va
 #
 
 def solve_displacements(material_name, elements, stoichiometry, Eds, 
-                                        E_max=1e7, steps_decade=10):
+                                        E_max=1e7, steps_decade=10, rtol=1e-3):
     
     n_types = len(elements)
     G, U, M = calc_parameters(elements, stoichiometry)
@@ -239,6 +253,9 @@ def solve_displacements(material_name, elements, stoichiometry, Eds,
     # N_vals shape: (PKA_type_i, Target_type_l, Energy_index_k)
     # 3D array store the results n_il(E)
     N_vals = np.zeros((n_types, n_types, n_steps))
+
+    ### test: compute residuals, only for test ###
+    ### Res_vals = np.zeros((n_types, n_types, n_steps))
     
     # Solve n independent systems (one for each target displaced atom 'l')
     for l in range(n_types):
@@ -351,10 +368,24 @@ def solve_displacements(material_name, elements, stoichiometry, Eds,
             guess_slope = y_primes[:, k]
             
             ## corrector: using Powell’s hybrid root-finding algorithm
-            sol = root(residual_func, guess_slope, method='hybr', tol=1e-3)
+            sol = root(residual_func, guess_slope, method='hybr', tol=rtol)
             
             if not sol.success:
-                print(f"  Warning: Target [{l}], convergence failed at E={E_next:.2e} eV")
+                print(f"  Warning: Target [{l}], convergence failed at E={E_next:.2e} eV\n \
+                        retry with a relaxted tolerance")
+
+                # Retry with a relaxed tolerance (at least 0.01)
+                retry_tol = max(10 * rtol, 0.001)
+                sol_retry = root(residual_func, guess_slope, method='hybr', tol=retry_tol)
+                print(f"  -> Retrying with relaxed tolerance tol={retry_tol}...")
+                
+                # Select the best candidate (predictor, first attempt, retry attempt) based on the minimum residual norm
+                candidates = [guess_slope, sol.x, sol_retry.x]
+                res_norms = [np.linalg.norm(residual_func(x)) for x in candidates]
+                best_idx = np.argmin(res_norms)
+                sol.x = candidates[best_idx]
+                
+                print(f"  -> Selected candidate {best_idx} with residual: {residuals[best_idx]:.2e}")
                 
             final_primes = sol.x
             
@@ -362,7 +393,7 @@ def solve_displacements(material_name, elements, stoichiometry, Eds,
             # final_primes = [max(0, val) for val in sol.x]
             # y_primes[:, k+1] = final_primes
             
-            ### add constraints Eq. (14)
+            ### add constraints Eq. (13)
             for i in range(n_types):
                 # if E_next < Eds[l]/M[i,l]:
                 if E_next < Eds[l]/M[i,l] + Eds[i]:
@@ -386,23 +417,41 @@ def solve_displacements(material_name, elements, stoichiometry, Eds,
             ### end of the test
             '''
             y_primes[:, k+1] = final_primes
+
+            ### test: compute and store residuals ###
+            ### Res_vals[:, l, k+1] = residual_func(final_primes)
             
         # Store solutions for target l
         N_vals[:, l, :] = y_vals
 
     # Output routine
     output_cols = [E_grid]
-    header = "E_PKA(eV) "
+    header = "E_PKA(eV)"
     for i in range(n_types):
         for l in range(n_types):
             output_cols.append(N_vals[i, l, :])
-            header += f"n_PKA{i}_Target{l} "
+            # header += f"{elements[i]}->{elements[l]} "
+            header += f"   {_SYMBOL_MAP.get(elements[i], elements[i])}->{_SYMBOL_MAP.get(elements[l], elements[l])} "
+            # header += f"n_PKA{i}_Target{l} "
             
     # Save results in a 2D array
     data_to_save = np.column_stack(output_cols)
     np.savetxt(f'{material_name}_disp.dat', data_to_save, fmt='%.4e', header=header)
 
+    '''
+    ### test: output residuals ###
+    output_cols_res = [E_grid]
+    header_res = "E_PKA(eV)"
+    for i in range(n_types):
+        for l in range(n_types):
+            output_cols_res.append(Res_vals[i, l, :])
+            header_res += f"   Res_{_SYMBOL_MAP.get(elements[i], elements[i])}->{_SYMBOL_MAP.get(elements[l], elements[l])} "
+            
+    data_to_save_res = np.column_stack(output_cols_res)
+    np.savetxt(f'{material_name}_res.dat', data_to_save_res, fmt='%.4e', header=header_res)
+
     return E_grid, N_vals
+    '''
 
 '''
 # ==========================================
